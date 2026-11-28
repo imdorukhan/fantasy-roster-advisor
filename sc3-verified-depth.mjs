@@ -1,3 +1,4 @@
+import {knownDepthSource,depthMarkerState,depthSource} from './sc3-depth-store.mjs';
 // A depth ranking is usable only through an explicitly verified Yahoo-to-ESPN ID link.
 // Never infer an identity from similar names or a team abbreviation alone.
 const canonicalTeam = value => ({GSW:'GS',NOP:'NO',NYK:'NY',SAS:'SA',WAS:'WSH',BRK:'BKN',PHO:'PHX',UTAH:'UTA'}[String(value||'').toUpperCase()]||String(value||'').toUpperCase());
@@ -12,13 +13,13 @@ export function attachVerifiedDepth(snapshot, rows, now=Date.now()){
   const id=String(row?.yahoo_id||''),p=players.get(id);
   if(!p)continue;
   const stamp=Date.parse(row.observed_at),age=now-stamp;
-  const valid=row.status==='verified'&&/^\d+$/.test(String(row.espn_id||''))&&
+  const valid=knownDepthSource(row.source)&&(row.source===depthSource?[null,'IL'].includes(row.injury_marker):row.injury_marker===null)&&row.status==='verified'&&/^\d+$/.test(String(row.espn_id||''))&&
    canonicalTeam(p.nbaTeam)===row.nba_team&&positions.has(row.position)&&
    Number.isInteger(row.rank)&&row.rank>=1&&row.rank<=20&&Number.isFinite(age)&&age>=0&&age<=maxDepthAgeMs;
   if(!valid){invalid.add(id);continue;}
-  const group=byId.get(id)||{espnId:row.espn_id,positions:new Map()};
-  if(group.espnId!==row.espn_id||group.positions.has(row.position))invalid.add(id);
-  else group.positions.set(row.position,{position:row.position,rank:row.rank,observedAt:row.observed_at,injuryMarker:row.injury_marker??null});
+  const group=byId.get(id)||{espnId:row.espn_id,source:row.source,observedAt:row.observed_at,positions:new Map()};
+  if(group.espnId!==row.espn_id||group.source!==row.source||group.observedAt!==row.observed_at||group.positions.has(row.position))invalid.add(id);
+  else group.positions.set(row.position,{position:row.position,rank:row.rank,observedAt:row.observed_at,injuryMarker:row.injury_marker??null,source:row.source,injuryMarkerVerified:depthMarkerState(row)!==null});
   byId.set(id,group);
  }
  let covered=0;
@@ -31,6 +32,6 @@ export function attachVerifiedDepth(snapshot, rows, now=Date.now()){
  });
  return {...snapshot,freeAgents:{...freeAgents,players:enhanced},depthCoverage:{
   verifiedPlayers:covered,totalPlayers:enhanced.length,
-  source:'ESPN full depth chart, verified Yahoo–ESPN player identity',readOnly:true
+  source:'ESPN depth chart, verified Yahoo–ESPN player identity',readOnly:true
  }};
 }

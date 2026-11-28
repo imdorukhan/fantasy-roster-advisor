@@ -54,7 +54,7 @@ test('catalog diagnostics distinguish missing names, team mismatch, collision, u
 });
 test('jersey mismatch requires matching independent DOB and does not overwrite existing ESPN link',async()=>{
  const catalog=[{espnId:'4432241',name:'Jamal Shead',team:'TOR',jersey:'23',birthDate:'2002-07-24'}];
- const yahoo=async()=>({ok:true,text:async()=>'<title>Jamal Shead (PG) Stats</title> '+String.raw`\"birthDate\":\"2002-07-24\"`});
+ const yahoo=async()=>({ok:true,text:async()=>profile(player.yahooId,'Jamal Shead','2002-07-24')});
  const matches=await resolveRosterBirthFallback([player],[],catalog,yahoo);
  assert.equal(matches.length,1);assert.equal(matches[0].espn_id,'4432241');assert.equal(matches[0].persisted,false);
  assert.equal((await resolveRosterBirthFallback([player],[{yahoo_id:'88',espn_id:'4432241'}],catalog,yahoo)).length,0);
@@ -69,9 +69,11 @@ test('ESPN depth alias must have exact ID, team, fresh source and subsequent ind
  assert.equal(canonicalizeDepthAliases([alias],catalog,[{...d,observed_at:'2026-11-20T00:00:00Z'}],now)[0].name,alias.name);
  assert.equal(canonicalizeDepthAliases([alias],catalog,[{...d,nba_team:'LAL'}],now)[0].name,alias.name);
  const check=planWaiverIdentityChecks([canonical],[],catalog);assert.equal(check.checked.length,1);
- const yahoo=async()=>({ok:true,text:async()=>'<title>Kentavious Caldwell-Pope (SG) Stats</title> '+String.raw`\"birthDate\":\"1993-02-18\"`});
+ const yahoo=async()=>({ok:true,text:async()=>profile(canonical.yahooId,'Kentavious Caldwell-Pope','1993-02-18')});
  const matches=await resolveRosterBirthFallback([canonical],[],catalog,yahoo);
  assert.equal(matches[0].espn_id,'2581018');
- const wrong=async()=>({ok:true,text:async()=>'<title>Kentavious Caldwell-Pope (SG) Stats</title> '+String.raw`\"birthDate\":\"1993-02-19\"`});
+ const wrong=async()=>({ok:true,text:async()=>profile(canonical.yahooId,'Kentavious Caldwell-Pope','1993-02-19')});
  assert.equal((await resolveRosterBirthFallback([canonical],[],catalog,wrong)).length,0);
 });
+
+function profile(id,name,birthDate){return '<title>'+name+' (PG) Stats</title><script>self.__next_f.push('+JSON.stringify([1,JSON.stringify({playerData:{playerId:'nba.p.'+id,displayName:name,birthDate,alias:{url:'https://sports.yahoo.com/nba/players/'+id+'/'}}})])+')</script>';}

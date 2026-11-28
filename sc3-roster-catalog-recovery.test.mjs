@@ -1,0 +1,11 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {recoverRosterCatalog,espnAthleteUrl} from './sc3-catalog-recovery.mjs';
+const players=[{name:'Zack Austin',nbaTeam:'CLE'}];
+const athlete={id:'4702099',displayName:'Zack Austin',team:{abbreviation:'CLE'},displayDOB:'6/1/2000',active:true};
+const row={id:'4702099',fullName:'Zack Austin'};
+const fixture=(rows=[row],bio=athlete,team='CLE')=>async u=>new Response(JSON.stringify(u.endsWith('/roster')?{team:{abbreviation:team},athletes:rows}:{athlete:bio}));
+test('new two-way roster member recovered without history',async()=>{const r=await recoverRosterCatalog(players,[],fixture());assert.equal(r.profiles.length,1);assert.equal(r.profiles[0].espnId,'4702099');assert.equal(r.requests,2);assert.equal(r.readOnly,true)});
+test('duplicate names and conflicting IDs rejected',async()=>{assert.equal((await recoverRosterCatalog(players,[],fixture([row,{...row,id:'2'}]))).profiles.length,0);assert.equal((await recoverRosterCatalog(players,[{espnId:'4702099',name:'Other',team:'CLE'}],fixture())).profiles.length,0)});
+test('wrong team, profile ID, DOB, inactive rejected',async()=>{for(const bio of [{...athlete,team:{abbreviation:'BOS'}},{...athlete,id:'2'},{...athlete,displayDOB:'2/30/2000'},{...athlete,active:false}])assert.equal((await recoverRosterCatalog(players,[],fixture([row],bio))).profiles.length,0);assert.equal((await recoverRosterCatalog(players,[],fixture([row],athlete,'BOS'))).profiles.length,0)});
+test('existing identity, invalid team and redirects do not recover',async()=>{assert.equal((await recoverRosterCatalog(players,[{espnId:'4702099',name:'Zack Austin',team:'CLE'}],fixture())).requests,0);assert.equal((await recoverRosterCatalog([{name:'Fixture',nbaTeam:'INVALID'}],[],fixture())).requests,0);assert.equal((await recoverRosterCatalog(players,[],async()=>new Response('',{status:302}))).profiles.length,0)});
+
+test('athlete endpoint pins US locale and rejects malformed ID',async()=>{assert.throws(()=>espnAthleteUrl('1?lang=x'));const urls=[];await recoverRosterCatalog(players,[],async u=>{urls.push(u);return fixture()(u)});assert.equal(urls[1],espnAthleteUrl('4702099'));assert.match(urls[1],/\?lang=en&region=us$/)});

@@ -1,3 +1,5 @@
+import {readonlyDepthEnabled,readCachedPlayerDepth} from './sc3-depth-cache-consumers.mjs';
+import {filterPlayerDepth} from './sc3-depth-store.mjs';
 import {NINE_CAT,categoryComparison} from './decision-core.mjs';
 import {leagueToday} from './yahoo-scoreboard.mjs';
 import {withScopedTransaction} from './sc3-postgres.mjs';
@@ -8,7 +10,7 @@ import {buildStreamingPlan} from './sc3-streaming-plan.mjs';
 import {readMatchupLineups} from './sc3-matchup-lineups.mjs';
 import {readRosterIdentityInputs,rosterIdentityFallback} from './sc3-roster-identity.mjs';
 import {resolveProfileOwnership,observeProfileOwnership,excludeAvailableFromRoster} from './sc3-profile-ownership.mjs';
-import {missingHistoryCatalog,recoverHistoryCatalog,readDepthAliases,canonicalizeDepthAliases} from './sc3-catalog-recovery.mjs';
+import {missingHistoryCatalog,recoverHistoryCatalog,recoverRosterCatalog,readDepthAliases,canonicalizeDepthAliases} from './sc3-catalog-recovery.mjs';
 
 const counting=NINE_CAT.filter(cat=>!cat.includes('%'));
 const shotKeys=['FGM','FGA','FTM','FTA'];
@@ -129,7 +131,9 @@ export async function readPlayerEvaluation(id,{now=new Date(),fetcher=fetch,drop
  const {player,ownership,teamKey,fantasyTeam,observedAt,ownershipSource,ownershipCheck}=found;
  const rosterMatch=rosterLinks.find(r=>r.yahoo_id===id);
  const recovery=identity||rosterMatch?{profiles:[]}:await recoverHistoryCatalog([player],missingSeeds,fetcher);
- const expanded=[...catalog,...recovery.profiles];
+ const recovered=[...catalog,...recovery.profiles];
+ const rosterRecovery=identity||rosterMatch?{profiles:[]}:await recoverRosterCatalog([player],recovered,fetcher);
+ const expanded=[...recovered,...rosterRecovery.profiles];
  const canonical=canonicalizeDepthAliases([player],expanded,depthAliases,now)[0];
  const matches=identity||rosterMatch?[]:(await verifyMissingYahooPlayers([canonical],expanded,fetcher)).filter(p=>!occupied.has(String(p.espnId))&&(!canonical.depthAliasEspnId||canonical.depthAliasEspnId===String(p.espnId)));
  const identityVerification=rosterMatch&&!identity?{espnId:rosterMatch.espn_id,source:'YAHOO_ROSTER_AND_ESPN_CATALOG',persisted:false,readOnly:true,evidence:rosterMatch.evidence}:resolveVerifiedIdentity(id,identity,matches);
@@ -143,10 +147,11 @@ export async function readPlayerEvaluation(id,{now=new Date(),fetcher=fetch,drop
  const dropOptions=roster.map(p=>({id:p.yahooId,name:p.name,slot:p.slot})).sort((a,b)=>a.name.localeCompare(b.name));
  const dropPlayer=dropId?roster.find(p=>p.yahooId===dropId):null;
  if(dropId&&!dropPlayer)return {invalidDrop:true};
- const depth=espnId&&!dropId?await withScopedTransaction(async c=>(await c.query(`
-   select position,rank,nba_team,injury_marker,observed_at::text from sc3.nba_depth_chart
+ const rawDepth=espnId&&!dropId&&!readonlyDepthEnabled()?await withScopedTransaction(async c=>(await c.query(`
+   select position,rank,nba_team,injury_marker,observed_at::text,source from sc3.nba_depth_chart
    where espn_id=$1 order by position,rank
  `,[espnId])).rows).catch(()=>[]):[];
+ const depth=readonlyDepthEnabled()&&espnId&&!dropId?await readCachedPlayerDepth(player,espnId).catch(()=>[]):filterPlayerDepth(rawDepth,player.nbaTeam,now.getTime());
  const profile={...player,ownership,fantasyTeam:fantasyTeam??null,own,observedAt,ownershipSource,ownershipCheck,espnId:espnId??null,identityVerification,depth,analytics,historyThrough:history?.latest??null,historyStatus:!espnId?'IDENTITY_UNRESOLVED':!history?'HISTORY_UNAVAILABLE':history.games.length===0?'NO_REGULAR_SEASON_SAMPLE':history.games.length<3?'INSUFFICIENT_SAMPLE':'READY'};
  const season=await readSeasonSchedule(player,rows.settings,now,fetcher).catch(()=>null);
  const seasonImpact=season&&analytics?.season?.complete&&analytics.season.games>=3

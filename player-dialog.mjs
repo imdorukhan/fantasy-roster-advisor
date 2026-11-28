@@ -33,7 +33,7 @@ function profileBody(data){
    row.date.slice(0,10),...[...cats,'MIN','FGM','FGA','FTM','FTA'].map(key=>fmt(key==='FG%'?row.stats.FGA>0?row.stats.FGM/row.stats.FGA:null:key==='FT%'?row.stats.FTA>0?row.stats.FTM/row.stats.FTA:null:row.stats[key],key))
   ]))+'</details>');
  }else sections.push('<p>Verified ESPN player history unavailable.</p>');
- if(p.depth.length)sections.push('<details><summary>ESPN depth chart</summary>'+table(['Position','Rank','NBA team','Injury marker','Observed'],p.depth.map(row=>[row.position,row.rank,row.nba_team,row.injury_marker,sourceTime(row.observed_at)]))+'</details>');
+ if(p.depth.length)sections.push('<details><summary>ESPN depth chart</summary>'+table(['Position','Rank','NBA team','Injury marker','Observed','Source'],p.depth.map(row=>[row.position,row.rank,row.nba_team,row.injuryMarkerVerified?row.injury_marker??'No IL marker':'Unknown',sourceTime(row.observed_at),row.source]))+'</details>');
  sections.push(dropSelector(data));
  sections.push('<h3>Current matchup impact</h3><p>'+esc(week.reason||'Gross addition scenario. A corresponding drop or claim is separate.')+'</p>');
  if(Number.isInteger(week.rosteredStarts))sections.push('<p>Upcoming starts on your lineup: '+esc(week.rosteredStarts)+(week.dates?.length?' · '+esc(week.dates.join(', ')):'')+'</p>');

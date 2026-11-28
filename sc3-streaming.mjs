@@ -1,3 +1,5 @@
+import {nativeYahooRecords} from './sc3-yahoo-native-performance.mjs';
+import {readonlyDepthEnabled,attachCachedDepth} from './sc3-depth-cache-consumers.mjs';
 import {withScopedTransaction} from './sc3-postgres.mjs';
 import {buildStreamingPlan} from './sc3-streaming-plan.mjs';
 import {attachVerifiedDepth} from './sc3-verified-depth.mjs';
@@ -40,8 +42,8 @@ export function streamingAvailability(rows, now = Date.now()) {
   return {mode: 'SC3_STREAMING_AVAILABILITY', leagueId, readOnly: true, freeAgents, waivers};
 }
 
-export async function readStreamingAvailability({includeWaiverImpact=false}={}) {
-  const rows = await withScopedTransaction(async client => (await client.query(
+export async function readStreamingAvailability({includeWaiverImpact=false,nativeReader=null}={}, {transaction=withScopedTransaction,verifyOwnership=stableLiveOwnership,depthEnabled=readonlyDepthEnabled,planBuilder=buildStreamingPlan}={}) {
+  const rows = await transaction(async client => (await client.query(
     `select section, payload, observed_at::text from sc3.yahoo_league_snapshots
      where league_id = $1 and (
        (section in ('free_agents', 'waivers') and source = 'Yahoo Fantasy Basketball league player list') or
@@ -49,16 +51,16 @@ export async function readStreamingAvailability({includeWaiverImpact=false}={}) 
      )`, [leagueId]
   )).rows);
   const stored=streamingAvailability(rows);
-  const check=await stableLiveOwnership(stored).catch(()=>({status:'UNAVAILABLE',readOnly:true}));
+  const check=await verifyOwnership(stored).catch(()=>({status:'UNAVAILABLE',readOnly:true}));
   const {live,...ownershipCheck}=check;
   const verified=check.status==='MATCH'||check.status==='LIVE_VERIFIED'?{...stored,...live}:stored;
   let depthRows=[], depthQueryAvailable=true;
-  if(verified.freeAgents.count>0){
+  if(!depthEnabled()&&verified.freeAgents.count>0){
     try{
       const ids=verified.freeAgents.players.map(p=>p.yahooId);
-      depthRows=await withScopedTransaction(async c=>(await c.query(
+      depthRows=await transaction(async c=>(await c.query(
         `select i.yahoo_id,i.espn_id,i.status,d.nba_team,d.position,d.rank,
-                d.observed_at::text,d.injury_marker
+                d.observed_at::text,d.injury_marker,d.source
          from sc3.sc3_player_identity i
          join sc3.nba_depth_chart d on d.espn_id=i.espn_id
          where i.status='verified' and i.yahoo_id=any($1::text[])
@@ -70,7 +72,13 @@ export async function readStreamingAvailability({includeWaiverImpact=false}={}) 
   const ranked=attachVerifiedDepth(verified,depthRows);
   const result={...ranked,depthCoverage:{...ranked.depthCoverage,queryAvailable:depthQueryAvailable}};
   const yahooRows=Object.fromEntries(rows.map(row=>[row.section,row]));
-  const plan=['MATCH','LIVE_VERIFIED'].includes(ownershipCheck.status)?await buildStreamingPlan(result,yahooRows,{includeWaiverImpact,ownershipCheck}):
+  const ids=verified.waivers.players.map(p=>p.yahooId);
+  const nativePerformanceEnvelope=includeWaiverImpact&&nativeReader&&["MATCH","LIVE_VERIFIED"].includes(ownershipCheck.status)?await nativeReader(ids).catch(()=>null):null;
+  const yahooRecords=nativeYahooRecords(nativePerformanceEnvelope,ids);
+  const plan=['MATCH','LIVE_VERIFIED'].includes(ownershipCheck.status)?await planBuilder(result,yahooRows,{includeWaiverImpact,ownershipCheck,yahooRecords}):
     {available:false,reason:ownershipCheck.status==='UNSTABLE'?'Yahoo ownership changed during consecutive complete observations':'Live Yahoo ownership verification unavailable',waiverPlan:null};
-  return {...result,ownershipCheck,storedOwnership:{freeAgents:{count:stored.freeAgents.count,observedAt:stored.freeAgents.observedAt},waivers:{count:stored.waivers.count,observedAt:stored.waivers.observedAt}},plan};
+  const display=depthEnabled()?await (async()=>{
+ try{const ids=[...(verified.freeAgents.players??[]),...(verified.waivers.players??[])].map(p=>String(p.yahooId));const links=await transaction(async c=>(await c.query("select yahoo_id,espn_id,status from sc3.sc3_player_identity where status='verified' and yahoo_id=any($1::text[])",[ids])).rows);return await attachCachedDepth(result,links);}catch{return {...result,depthCoverage:{...result.depthCoverage,queryAvailable:false}};}
+ })():result;
+ return {...display,ownershipCheck,storedOwnership:{freeAgents:{count:stored.freeAgents.count,observedAt:stored.freeAgents.observedAt},waivers:{count:stored.waivers.count,observedAt:stored.waivers.observedAt}},plan};
 }

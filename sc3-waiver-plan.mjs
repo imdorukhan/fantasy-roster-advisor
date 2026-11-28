@@ -1,5 +1,3 @@
-import {parsePage} from './scripts/collect-yahoo-ownership.mjs';
-
 const alias={GS:'GSW',NO:'NOP',NY:'NYK',SA:'SAS',WSH:'WAS',BRK:'BKN',UTAH:'UTA',PHO:'PHX'};
 const club=value=>alias[value]??value;
 const hybrid={G:['PG','SG'],F:['SF','PF'],FC:['SF','PF','C'],Util:['PG','SG','SF','PF','C']};
@@ -32,30 +30,17 @@ export function rankWaiverOpportunities(candidates,days,starters,{dropId=null}={
  return candidates.map(candidate=>{
   const clears=candidate.yahooRosterStatus===null?days[0]?.date??null:
    days.find(day=>'W ('+dateLabel(day.date)+')'===candidate.yahooRosterStatus)?.date??null;
-  const dates=clears?windows.filter(day=>day.date>clears&&day.verified&&day.teams.has(club(candidate.nbaTeam))&&
+  const metadata=typeof candidate.nbaTeam==='string'&&/^[A-Z]{2,3}$/.test(candidate.nbaTeam)&&Array.isArray(candidate.eligiblePositions)&&candidate.eligiblePositions.length>0&&candidate.eligiblePositions.every(p=>/^(PG|SG|SF|PF|C)$/.test(p));
+  const dates=clears&&metadata?windows.filter(day=>day.date>clears&&day.verified&&day.teams.has(club(candidate.nbaTeam))&&
    maxStarts([...day.active,candidate],slots)>day.baseline).map(day=>day.date):[];
-  return {yahooId:candidate.yahooId,name:candidate.name,nbaTeam:candidate.nbaTeam,waiverStatus:candidate.yahooRosterStatus,clears,dates,
-    extraStarts:clears&&windows.filter(day=>day.date>clears).every(day=>day.verified)?dates.length:null};
+  return {yahooId:candidate.yahooId,name:candidate.name,nbaTeam:candidate.nbaTeam??null,eligiblePositions:metadata?candidate.eligiblePositions:[],yahooInjuryStatus:candidate.status??null,waiverStatus:candidate.yahooRosterStatus,clears,dates,
+    scheduleStatus:metadata?'YAHOO_METADATA_AVAILABLE':'YAHOO_METADATA_UNAVAILABLE',extraStarts:metadata&&clears&&windows.filter(day=>day.date>clears).every(day=>day.verified)?dates.length:null};
  }).sort((a,b)=>(b.extraStarts??-1)-(a.extraStarts??-1)||a.name.localeCompare(b.name));
 }
 
-export async function readWaiverOpportunities(waivers,days,starters,budget,fetcher=fetch,{rankAll=false}={}){
- let verified=waivers.players.filter(p=>p.nbaTeam&&p.eligiblePositions?.length);
- let source=waivers.source||'Yahoo SC3 waiver snapshot';
- if(verified.length<waivers.count){
-  const url='https://basketball.fantasysports.yahoo.com/nba/85892/players?status=W';
-  const response=await fetcher(url,{signal:AbortSignal.timeout(7500),redirect:'error'});
-  if(!response.ok)throw Error('Current Yahoo waiver candidates unavailable');
-  const {players}=parsePage(await response.text(),'W');
-  const saved=new Map(waivers.players.map(p=>[p.yahooId,p]));
-  const merged=new Map(verified.map(player=>[player.yahooId,player]));
-  for(const player of players)if(saved.get(player.yahooId)?.yahooRosterStatus===player.yahooRosterStatus&&player.nbaTeam&&player.eligiblePositions?.length){
-   merged.set(player.yahooId,player);
-  }
-  verified=[...merged.values()];
-  source='Yahoo SC3 snapshot and first live Yahoo page';
- }
- const ranked=rankWaiverOpportunities(verified,days,starters);
- return {evaluated:verified.length,rankable:ranked.filter(player=>player.extraStarts!==null).length,
-  source,totalWaivers:waivers.count,remainingAdds:budget.remaining,rows:rankAll?ranked:ranked.slice(0,25),readOnly:true};
+export async function readWaiverOpportunities(waivers,days,starters,budget){
+ if(!Array.isArray(waivers.players)||waivers.players.length!==waivers.count||new Set(waivers.players.map(p=>p.yahooId)).size!==waivers.count||waivers.players.some(p=>!/^\d+$/.test(p.yahooId)))throw Error('Invalid Yahoo waiver pool');
+ const ranked=rankWaiverOpportunities(waivers.players,days,starters);
+ return {evaluated:ranked.length,rankable:ranked.filter(p=>p.extraStarts!==null).length,
+  source:waivers.source||'Yahoo SC3 waiver snapshot',totalWaivers:waivers.count,remainingAdds:budget.remaining??null,fab:budget.fab??null,rows:ranked,readOnly:true};
 }

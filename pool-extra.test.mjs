@@ -1,0 +1,9 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createPoolProvider,acquireScopedClient,managedTransaction} from './sc3-postgres.mjs';
+test('50 concurrent cold starts share one pool',async()=>{let n=0;const p={};const get=createPoolProvider(async()=>{n++;return p});assert.ok((await Promise.all(Array.from({length:50},get))).every(x=>x===p));assert.equal(n,1)});
+test('failed initialization can recover',async()=>{let n=0;const get=createPoolProvider(async()=>{if(++n===1)throw Error('fixture');return 42});await assert.rejects(get());assert.equal(await get(),42)});
+test('capacity retries exactly twice',async()=>{let n=0;const waits=[];const p={connect:async()=>{if(++n<3)throw Object.assign(Error('fixture'),{code:'53300'});return 42}};assert.equal(await acquireScopedClient(p,{pause:async x=>waits.push(x)}),42);assert.deepEqual(waits,[150,300])});
+test('noncapacity error is not retried',async()=>{let n=0;await assert.rejects(acquireScopedClient({connect:async()=>{n++;throw Object.assign(Error('fixture'),{code:'28P01'})}},{pause:async()=>{}}));assert.equal(n,1)});
+test('ambiguous commit never replays, destroys connection',async()=>{let calls=0;const q=[];const c={query:async s=>{q.push(s);if(s==='COMMIT')throw Error('fixture lost acknowledgement')},release:x=>q.push(['release',x])};await assert.rejects(managedTransaction(async()=>{calls++},{pool:{connect:async()=>c},verify:async()=>{},readOnly:false}));assert.equal(calls,1);assert.deepEqual(q.at(-1),['release',true]);assert.match(q[0],/idle_in_transaction_session_timeout/);assert.equal(q[1],'BEGIN')});
+test('timeout setup failure prevents callback and destroys connection',async()=>{let calls=0;let destroyed=false;const c={query:async()=>{throw Error('fixture')},release:x=>destroyed=x};await assert.rejects(managedTransaction(async()=>{calls++},{pool:{connect:async()=>c},verify:async()=>{}}));assert.equal(calls,0);assert.equal(destroyed,true)});

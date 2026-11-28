@@ -115,6 +115,10 @@ export function createYahooSessionClient(owner, {store, exchange, read, now = Da
     get refreshAttempted() { return refreshAttempted; },
     get refreshed() { return refreshed; },
     get coordinationAttempted() { return coordinationAttempted; },
+    async readWithoutRefresh(path, {signal} = {}) {
+      if (signal?.aborted || !usable(session, now())) throw Object.assign(fail("owner_read_unavailable"), {status:401});
+      return read(session.access_token, path, {signal});
+    },
     async read(path) {
       await ready();
       const used = session.access_token;
