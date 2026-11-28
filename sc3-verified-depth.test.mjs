@@ -8,7 +8,7 @@ const snapshot={freeAgents:{count:3,players:[
  {yahooId:'12',name:'Unlinked',nbaTeam:'GSW',eligiblePositions:['C']}
 ]}};
 const row=(id,team='GS',position='PG',rank=1,espn='123')=>({
- yahoo_id:id,espn_id:espn,status:'verified',nba_team:team,position,rank,observed_at:stamp,injury_marker:null
+ yahoo_id:id,espn_id:espn,status:'verified',nba_team:team,position,rank,observed_at:stamp,source:"https://www.espn.com/nba/depth/_/type/full",injury_marker:null
 });
 test('only verified exact Yahoo-to-ESPN links and matching NBA team get ranked',()=>{
  const out=attachVerifiedDepth(snapshot,[row('10'),row('11','GS'),row('12','GS','C',2)],now);

@@ -120,7 +120,10 @@ async function sc3CloudHealth(req,res){
    source:report.source,historyEnd,pool:report.pool,
    players:['5104157','3975','4898371'].map(espnId=>({espnId,performance:report.players.find(p=>p.id===espnId)||null}))
   }:undefined;
-  return res.status(200).json({status:fresh?'ok':'degraded',scopedRole:true,counts,historyEnd,expectedEnd,missingDays,fresh,pool:report.pool,rankingAvailable:report.rankingAvailable,verifiedLinks:links.size,publicSamples:{wembanyama:{rank:w?.z?.rank??null,chart:w?.chart?.length??0},curry:{rank:c?.z?.rank??null,chart:c?.chart?.length??0}},publicTestData});
+  const {snapshotHealth}=await import('../sc3-snapshot-health.mjs');
+  const snapshotRows=await withScopedTransaction(async c=>(await c.query("select section,source,observed_at::text from sc3.yahoo_league_snapshots where league_id=85892")).rows);
+  const yahooSnapshotHealth=snapshotHealth(snapshotRows);
+  return res.status(200).json({status:fresh&&yahooSnapshotHealth.status==='ok'?'ok':'degraded',yahooSnapshotHealth,scopedRole:true,counts,historyEnd,expectedEnd,missingDays,fresh,pool:report.pool,rankingAvailable:report.rankingAvailable,verifiedLinks:links.size,publicSamples:{wembanyama:{rank:w?.z?.rank??null,chart:w?.chart?.length??0},curry:{rank:c?.z?.rank??null,chart:c?.chart?.length??0}},publicTestData});
  }catch(e){
   const allowed=['28P01','28000','42501','ECONNREFUSED','ETIMEDOUT','ENOTFOUND','EAI_AGAIN','SELF_SIGNED_CERT_IN_CHAIN','UNABLE_TO_VERIFY_LEAF_SIGNATURE','CERT_HAS_EXPIRED','ERR_TLS_CERT_ALTNAME_INVALID','53400','53300','57P01','25006','42601','42703','42P01'];
   const safeMessages=['Invalid scoped PostgreSQL connection','SC3 database URL missing','SC3 database URL scheme missing','SC3 database URL role mismatch','SC3 database URL endpoint mismatch','SC3 database password segment invalid','Shared SC3 database is not enabled','Scoped role verification failed','Incomplete NBA history','Stored game-log coverage mismatch','Performance report unavailable','Invalid ISO date range','Invalid dates'];
@@ -134,6 +137,11 @@ async function sc3CloudHealth(req,res){
 
 export const config={maxDuration:300};
 export default async function handler(req,res){
+ if(Object.hasOwn(req.query??{},'sc3StageAuth')){
+  const {stageIssuer}=await import('../sc3-stage-issuer.mjs');
+  const {verifyProductionOwner}=await import('../sc3-read-access.mjs');
+  return stageIssuer(req,res,{owner:verifyProductionOwner});
+ }
  if(req.query?.sc3NbaHistorySync==='1'){
   const {nbaHistoryCron}=await import('../sc3-freshness-sync.mjs');
   return nbaHistoryCron(req,res);
@@ -203,11 +211,14 @@ export default async function handler(req,res){
   }catch(error){const result=safeMatchupFailure(error);return response(res,result.status,result.body);}
  }
  if(req.query?.sc3Streaming==='1'){
-  if(!await requireSc3Read(req,res))return;
-  try{
-   const {readStreamingAvailability}=await import('../sc3-streaming.mjs');
-   return response(res,200,await readStreamingAvailability({includeWaiverImpact:req.query?.waiverImpact==='1'}));
-  }catch{return response(res,503,{error:'Verified Yahoo availability unavailable'});}
+  const {streamingRoute}=await import('../sc3-streaming-route.mjs');
+  // Dedicated reservation is fail-closed and production-only. No preview bridge or general DB fallback.
+  let reserveOwnerBudget;
+  if(sc3ProductionEnabled()&&process.env.SC3_YAHOO_NATIVE_READ==='1'){
+   try{({productionOwnerBudgetReservation:reserveOwnerBudget}=await import('../sc3-yahoo-budget-activation.mjs'))}catch{}
+  }
+  return streamingRoute(req,res,{requireRead:requireSc3Read,env:process.env,loadSession:loadSessionRecord,
+   createClient:owner=>yahooSessionClient(owner,{read:(token,path,options)=>read(token,path,{...options,require200:true})}),findTeams,reserveOwnerBudget});
  }
  if(req.query?.sc3DailySync==='1'){
   res.setHeader('Cache-Control','private, no-store');
@@ -223,7 +234,7 @@ export default async function handler(req,res){
  if(req.query?.depthTeam){
   const team=String(req.query.depthTeam).toUpperCase();
   if(!/^[A-Z]{2,3}$/.test(team)||!depthTeams.includes(teamCode(team)))return res.status(400).json({error:'Invalid NBA team'});
-  try{if((process.env.VERCEL_ENV==='preview'||sc3ProductionEnabled())&&process.env.SC3_SHARED_DB==='1'){const {readDepth}=await import('../sc3-depth-store.mjs');const data=await readDepth(team);res.setHeader('Cache-Control','private, no-store');return res.status(200).json(data)}const data=await espnDepth(team);res.setHeader('Cache-Control','public, s-maxage=3600');return res.status(200).json(data)}
+  try{if((process.env.VERCEL_ENV==='preview'||sc3ProductionEnabled())&&process.env.SC3_SHARED_DB==='1'){const {readDepth}=await import('../sc3-depth-store.mjs');const {readonlyDepthEnabled,readCachedTeamDepth}=await import('../sc3-depth-cache-consumers.mjs');const data=readonlyDepthEnabled()?await readCachedTeamDepth(team):await readDepth(team);res.setHeader('Cache-Control','private, no-store');return res.status(200).json(data)}const data=await espnDepth(team);res.setHeader('Cache-Control','public, s-maxage=3600');return res.status(200).json(data)}
   catch(e){return res.status(502).json({error:'ESPN depth chart unavailable',detail:e.message})}
  }
  if(req.query?.live==='1'&&req.query?.officialMatchup==='1'&&sc3ProductionEnabled()){
@@ -271,8 +282,8 @@ const refreshCodes=new Set(['owner_authorization_unavailable','refresh_store_una
 const safeRefreshCode=e=>refreshCodes.has(e?.code)?e.code:'yahoo_unavailable';
 const BASE='https://fantasysports.yahooapis.com/fantasy/v2/';
 const response=(res,status,body)=>{res.setHeader('Cache-Control','private, no-store');return res.status(status).json(body)};
-export async function read(token,path,{require200=false}={}){
- const r=await fetch(BASE+path,{headers:{Authorization:'Bearer '+token,Accept:'application/json'},signal:AbortSignal.timeout(12000)});
+export async function read(token,path,{require200=false,signal}={}){
+ const r=await fetch(BASE+path,{redirect:'error',headers:{Authorization:'Bearer '+token,Accept:'application/json'},signal:signal?AbortSignal.any([signal,AbortSignal.timeout(12000)]):AbortSignal.timeout(12000)});
  if(!r.ok||(require200&&r.status!==200))throw Object.assign(Error('Yahoo Fantasy API rejected request'),{status:r.status});
  const j=await r.json();if(!j.fantasy_content)throw Error('Invalid Yahoo Fantasy response');return j.fantasy_content;
 }

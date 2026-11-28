@@ -1,0 +1,15 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {compareInjurySources} from './sc3-injury-consensus.mjs';
+import {buildInjuryEvidence} from './sc3-injury-evidence.mjs';
+const now=Date.parse('2026-11-24T18:15:00Z'),publishedAt='2026-11-24T18:00:00.000Z',observedAt='2026-11-24T18:10:00Z';
+const player={yahooId:'10',name:'Fixture Player',nbaTeam:'DET',status:'A',slot:'PG',depthRanks:[{injuryMarker:null}]};
+const ids=[{yahoo_id:'10',espn_id:'1',status:'verified'}];
+const official=status=>({source:'NBA_OFFICIAL',readOnly:true,url:'https://ak-static.cms.nba.com/referee/injury/Injury-Report_2026-11-24_01_00PM.pdf',publishedAt,observedAt,rows:[{espnId:'1',name:player.name,nbaTeam:'DET',gameDate:'2026-11-24',status}]});
+const check=(p=player,i=ids,o=null,t=now)=>{const r=compareInjurySources(p,i,o,t);assert.equal(r.medicalClearance,false);assert.equal(r.executable,false);return r};
+test('null marker and no report never clear a player',()=>assert.equal(check().status,'unknown'));
+test('NBA Out overrides absence of Yahoo or ESPN flag',()=>assert.equal(check(player,ids,official('Out')).status,'flagged'));
+test('NBA Available is game-specific and never medical clearance',()=>assert.equal(check(player,ids,official('Available')).status,'game_available_only'));
+test('Yahoo and ESPN conflicting flags are preserved',()=>{assert.equal(check({...player,status:'O'},ids,official('Available')).status,'conflicting_evidence');assert.equal(check({...player,depthRanks:[{injuryMarker:'IL'}]},ids,official('Available')).status,'conflicting_evidence');assert.equal(check({...player,espnReport:{status:'Available'}},ids,official('Out')).status,'conflicting_evidence')});
+test('stale future wrong source and identity mismatch fail closed',()=>{for(const o of [{...official('Out'),observedAt:'2026-11-25T18:00Z'},{...official('Out'),url:'https://example.org/report.pdf'},{...official('Out'),rows:[{...official('Out').rows[0],nbaTeam:'LAL'}]},{...official('Out'),rows:[{...official('Out').rows[0],name:'Different'}]},{...official('Out'),rows:[{...official('Out').rows[0],gameDate:'2026-11-23'}]}])assert.equal(check(player,ids,o).status,'unknown');assert.equal(check(player,ids,official('Out'),now+25*3600000).status,'unknown');assert.equal(check(player,[...ids,{...ids[0],espn_id:'2'}],official('Out')).status,'unknown');assert.equal(check(player,[],official('Out')).status,'unknown')});
+test('owner evidence includes NBA-only flag without confirmed return or executable action',()=>{const r=buildInjuryEvidence([player],[],observedAt,now,{identities:ids,official:official('Out')});assert.equal(r.players.length,1);assert.equal(r.players[0].consensus.status,'flagged');assert.equal(r.players[0].returnDate,null);assert.equal(r.players[0].executable,false)});

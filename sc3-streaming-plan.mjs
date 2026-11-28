@@ -141,7 +141,7 @@ export async function fetchScheduleSource(url,format,fetcher=fetch){
  throw sourceError('source_network');
 }
 
-export async function buildStreamingPlan(availability, yahooRows, {now=new Date(), fetcher=fetch, includeWaiverImpact=false,skipWaiverPlan=false,evaluationPlayer=null,dropId=null,ownershipCheck=null}={}) {
+export async function buildStreamingPlan(availability, yahooRows, {now=new Date(), fetcher=fetch, includeWaiverImpact=false,skipWaiverPlan=false,evaluationPlayer=null,dropId=null,ownershipCheck=null,yahooRecords=new Map()}={}) {
   let window;
   try {window = yahooWindow(yahooRows, now);}
   catch (error) {return {available:false, reason:error.message};}
@@ -191,7 +191,11 @@ export async function buildStreamingPlan(availability, yahooRows, {now=new Date(
     if(skipWaiverPlan)return {available:true,week,acquisitions,days:coverage,
       playerScenario:evaluationPlayer&&rankWaiverOpportunities([evaluationPlayer],daily,starters,{dropId})[0]};
     const result = rankStreamingFits(metadata,daily.map(({date,openSlots,schedule})=>({date,openSlots,teams:schedule.teams})),acquisitions);
-    let waiverPlan=await readWaiverOpportunities(availability.waivers,daily,starters,acquisitions,fetcher,{rankAll:includeWaiverImpact})
+    const waiverInput={...availability.waivers,players:availability.waivers.players.map(p=>{
+      const m=yahooRecords.get(p.yahooId)?.metadata;
+      return {...p,...(!p.eligiblePositions?.length&&m?.eligiblePositions?{eligiblePositions:m.eligiblePositions}:{}),...(m?.status?{status:m.status}:{})};
+    })};
+    let waiverPlan=await readWaiverOpportunities(waiverInput,daily,starters,acquisitions,fetcher)
       .catch(()=>({error:'Current Yahoo waiver candidates unavailable'}));
     if(includeWaiverImpact&&!waiverPlan.error){
       // Category-impact forecasts require complete, cross-checked official 9-CAT totals.
@@ -200,11 +204,10 @@ export async function buildStreamingPlan(availability, yahooRows, {now=new Date(
       try { scored=officialMatchupFromScoreboard(yahooRows.scoreboard.payload,{observedAt:yahooRows.scoreboard.observed_at,now}); }
       catch { /* Current Yahoo categories may not have been published yet. */ }
       waiverPlan=scored
-        ? await enrichWaiverImpact(waiverPlan,scored,{now,fetcher})
-          .catch(()=>({...waiverPlan,impactStatus:'Verified NBA candidate statistics unavailable',impactCoverage:0}))
+        ? await enrichWaiverImpact(waiverPlan,scored,{now,yahooRecords})
+          .catch(()=>({...waiverPlan,impactStatus:'Yahoo performance unavailable',impactCoverage:0}))
         : {...waiverPlan,impactStatus:'Official Yahoo 9-CAT totals not yet verified',impactCoverage:0};
     }
-    if(waiverPlan.rows)waiverPlan.rows=waiverPlan.rows.slice(0,25);
     return {...result,week,acquisitions,days:coverage,waiverPlan,availabilityCheck:metadata.observation};
   } catch {
     return {available:false,reason:'Streaming schedule or eligibility verification failed',week,acquisitions};

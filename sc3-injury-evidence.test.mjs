@@ -10,7 +10,7 @@ const roster=[
 ];
 const row=(id,team,injury_marker=null)=>({
  yahoo_id:id,espn_id:id,status:'verified',nba_team:team,position:'PG',rank:1,
- observed_at:observed,injury_marker
+ observed_at:observed,source:"https://www.espn.com/nba/depth/_/type/full",injury_marker
 });
 test('Yahoo flags and ESPN full depth IL markers stay separate with no invented return date',()=>{
  const report=buildInjuryEvidence(roster,[row('10','SA'),row('11','GS'),row('12','GS','IL')],observed,now);
@@ -28,7 +28,7 @@ test('unverified or stale ESPN identity never silently clears a real Yahoo injur
  const result=buildInjuryEvidence(roster,[stale],observed,now);
  assert.equal(result.players[0].yahooFlagged,true);
  assert.equal(result.players[0].espnDepthVerified,false);
- assert.equal(result.players[0].espnDepthIL,false);
+ assert.equal(result.players[0].espnDepthIL,null);
 });
 test('stale or duplicate Yahoo roster is not accepted as live injury evidence',()=>{
  assert.throws(()=>buildInjuryEvidence(roster,[], '2026-11-20T12:00:00Z',now),/stale/);

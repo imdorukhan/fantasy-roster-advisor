@@ -1,3 +1,4 @@
+import {collectJsonDepth,jsonDepthProvenance,jsonDepthSource} from './sc3-depth-json.mjs';
 import {depthSource, teams, validateDepth} from './sc3-depth-store.mjs';
 import {withScopedTransaction} from './sc3-postgres.mjs';
 import {authorized} from './sc3-yahoo-full-sync.mjs';
@@ -95,7 +96,7 @@ export async function depthPreviewProbe(req,res,{env=process.env,collect=collect
  }
 }
 
-export async function depthSync(req,res,{env=process.env,collect=collectDepth,save=saveDepth,verify=verifyDepth,log=console.info}={}) {
+export async function depthSync(req,res,{env=process.env,collect=collectDepth,collectJson=collectJsonDepth,save=saveDepth,verify=verifyDepth,log=console.info}={}) {
   res.setHeader('Cache-Control','private, no-store');
   if (req.method !== 'GET') {res.setHeader('Allow','GET');return res.status(405).json({error:'Method not allowed'});}
   if (!authorized(req,env.CRON_SECRET)) return res.status(401).json({error:'Unauthorized'});
@@ -104,9 +105,14 @@ export async function depthSync(req,res,{env=process.env,collect=collectDepth,sa
   let stage = 'collect';
   const finish = (http,body) => {const result={mode:'SC3_DEPTH_SYNC',completedAt:new Date().toISOString(),committed,...body};log('SC3_DEPTH_SYNC '+JSON.stringify(result));return res.status(http).json(result);};
   try {
-    const batch = await collect();
+    const jsonMode=env.SC3_DEPTH_JSON_SHADOW==='1';
+    const batch = await (jsonMode?collectJson():collect());
     stage = 'validate';
     validateRows(batch.rows);
+    if(jsonMode){
+      if(batch.source!==jsonDepthSource||batch.provenance!==jsonDepthProvenance||batch.readOnly!==true||batch.injuryMarkerCoverage!=='UNVERIFIED'||batch.observations?.length!==30||new Set(batch.observations.map(o=>o.team)).size!==30||batch.rows.some(r=>r.injury_marker!==null||r.injuryMarkerVerified!==false||r.rankSource!==jsonDepthProvenance))throw fail('invalid_json_provenance');
+      return finish(200,{status:'VALIDATED_JSON_SHADOW',teams:30,positions:150,rows:batch.rows.length,observedAt:batch.observedAt,source:batch.source,provenance:batch.provenance,injuryMarkerCoverage:batch.injuryMarkerCoverage,snapshotWrites:0});
+    }
     if (env.SC3_DEPTH_SYNC_WRITE !== '1') return finish(200,{status:'VALIDATED',teams:30,positions:150,rows:batch.rows.length,observedAt:batch.observedAt,source:batch.source,snapshotWrites:0});
     stage = 'save';
     let saved;
@@ -116,7 +122,7 @@ export async function depthSync(req,res,{env=process.env,collect=collectDepth,sa
     const checked = await verify(batch);
     return finish(200,{status:'PASS',...checked,...saved,snapshotWrites:1,notify:saved.changed});
   } catch (error) {
-    const codes=['invalid_team_coverage','invalid_player_row','invalid_player_identity','source_http_unavailable','invalid_observation','older_observation','incomplete_database_write','readback_failed','write_outcome_unverified'];
+    const codes=['invalid_json_provenance','invalid_team_coverage','invalid_player_row','invalid_player_identity','source_http_unavailable','invalid_observation','older_observation','incomplete_database_write','readback_failed','write_outcome_unverified'];
     const knownValidationErrors = new Map([
       ['Incomplete depth chart','incomplete_depth_coverage'],
       ['Incomplete team/position coverage','incomplete_depth_coverage'],

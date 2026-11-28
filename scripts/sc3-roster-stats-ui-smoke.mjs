@@ -22,7 +22,7 @@ const server=createServer(async(req,res)=>{
    data={mode:'YAHOO_LEAGUE_DATA',rosterPlayers:players,leagueTeams:[{name:'My Team',key:'478.l.85892.t.5'}],
     observedAt:stamp,sections,staleSections:[],readOnly:true,
     injuryEvidence:{mode:'SC3_INJURY_EVIDENCE',status:'verified',yahooObservedAt:stamp,readOnly:true,players:[
-      {yahooId:'10001',name:'Verified ESPN Player',rosterSlot:'PG',yahooStatus:'A',espnDepthVerified:true,espnDepthIL:true,returnDate:null},
+      {yahooId:'10001',name:'Verified ESPN Player',rosterSlot:'PG',yahooStatus:'A',espnDepthVerified:true,espnDepthIL:true,consensus:{status:'conflicting_evidence',officialReports:[{status:'Available',gameDate:'2026-11-23',reasonExcerpt:'<fixture>'}]},returnDate:null},
       {yahooId:'10002',name:'Unmapped Player',rosterSlot:'IL',yahooStatus:'GTD',espnDepthVerified:false,espnDepthIL:false,returnDate:null}
     ]}};
   }else if(url.searchParams.get('performance')==='1'){
@@ -100,6 +100,9 @@ try{
  const watch=await page.$eval('#injury-roster',e=>e.textContent);
  assert.match(watch,/ESPN full depth: IL marker/);
  assert.match(watch,/Yahoo flag: GTD/);
+ assert.match(watch,/NBA official: Available/);
+ assert.match(watch,/conflicting_evidence/);
+ assert.match(watch,/<fixture>/);
  assert.match(watch,/Return date not independently verified/);
  await page.click('#injury-refresh');
  await page.waitForFunction(()=>document.querySelector('#injury-source-status')?.textContent.includes('No return dates verified'),{timeout:8000});
@@ -112,9 +115,9 @@ try{
  assert.match(drop,/SAMPLE 0\/3/);
  assert.doesNotMatch(drop,/DROP NOW|WAIVE NOW/i);
  await page.click('[data-view="waiver"]');
- await page.waitForFunction(()=>document.querySelector('#waiver-status')?.textContent.includes('verified Yahoo waiver'),{timeout:8000});
+ await page.waitForFunction(()=>document.querySelector('#waiver-status')?.textContent.includes('0 Yahoo waiver players'),{timeout:8000});
  await page.click('[data-view="sources"]');
  await page.waitForFunction(()=>document.querySelector('#system-health-panel')?.textContent.includes('sign-in required'),{timeout:8000});
  assert.deepEqual(errors,[]);
- console.log('PASS: roster ESPN provenance, FA depth filters, two-source injury indicators, refresh, no JS errors');
+ console.log('PASS: roster ESPN provenance, FA depth filters, three-source injury indicators, refresh, no JS errors');
 } finally {await browser.close();await new Promise(ok=>server.close(ok));}

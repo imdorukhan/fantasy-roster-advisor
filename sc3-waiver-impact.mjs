@@ -1,9 +1,10 @@
+import {assessYahooNineCat} from './yahoo-stat-readiness.mjs';
 import {NINE_CAT} from './decision-core.mjs';
 import {readYahooPageBaseline,verifyMissingYahooPlayers} from './sc3-projection-sources.mjs';
 import {leagueToday} from './yahoo-scoreboard.mjs';
 import {withScopedTransaction} from './sc3-postgres.mjs';
 import {teamCode} from './sc3-depth-store.mjs';
-import {missingHistoryCatalog,recoverHistoryCatalog,readDepthAliases,canonicalizeDepthAliases} from './sc3-catalog-recovery.mjs';
+import {missingHistoryCatalog,recoverHistoryCatalog,recoverRosterCatalog,readDepthAliases,canonicalizeDepthAliases} from './sc3-catalog-recovery.mjs';
 
 const raw=[...NINE_CAT.filter(cat=>!cat.includes('%')),'FGM','FGA','FTM','FTA'];
 function valid(stats){
@@ -12,13 +13,19 @@ function valid(stats){
 
 export function candidateImpact(samples,starts,matchup){
  if(!Number.isInteger(starts)||starts<1||samples.length<3||samples.length>10||samples.some(s=>!valid(s)))return null;
- const totals=Object.fromEntries(raw.map(key=>[key,samples.reduce((sum,s)=>sum+s[key],0)*starts/samples.length]));
+ const averages=Object.fromEntries(raw.map(key=>[key,samples.reduce((sum,s)=>sum+s[key],0)/samples.length]));
+ return impactFromAverages(averages,starts,matchup,samples.length);
+}
+function impactFromAverages(averages,starts,matchup,games){
+ if(!Number.isInteger(starts)||starts<1||!matchup?.ourTeam?.stats||!matchup?.opponent?.stats)return null;
+ const totals=Object.fromEntries(raw.map(key=>[key,averages[key]*starts]));
  const own=matchup.ourTeam.stats,other=matchup.opponent.stats,shots=matchup.ourTeam.shooting;
  const delta={};
  const progress={};
  for(const cat of NINE_CAT){
   const percent=cat==='FG%'||cat==='FT%';
   const direction=cat==='TO'?-1:1;
+  if(!Number.isFinite(own[cat])||!Number.isFinite(other[cat]))return null;
   const margin=(own[cat]-other[cat])*direction;
   if(percent){
    const made=cat==='FG%'?'FGM':'FTM', tried=cat==='FG%'?'FGA':'FTA';
@@ -31,7 +38,7 @@ export function candidateImpact(samples,starts,matchup){
    progress[cat]=Math.max(-1,Math.min(1,delta[cat]*direction/scale));
   }
  }
- return {games:samples.length,delta,progress,score:Object.values(progress).reduce((total,v)=>total+v,0)};
+ return {games,delta,progress,score:Object.values(progress).reduce((total,v)=>total+v,0)};
 }
 
 export function applyWaiverImpact(rows,logs,matchup){
@@ -89,44 +96,20 @@ export function waiverImpactCoverage(candidates,rows,pairs,logs,precheck){
  }
  return {attempted:precheck.checked.length,linked:linked.size,reasons,unresolved};
 }
-export async function enrichWaiverImpact(waiverPlan,matchup,{now,fetcher=fetch}){
- const candidates=waiverPlan.rows.filter(row=>row.extraStarts>0&&row.nbaTeam);
- if(!candidates.length)return {...waiverPlan,impactStatus:'No candidates with extra starts to evaluate',impactCoverage:0};
- const baseline=await readYahooPageBaseline(matchup,now,fetcher).catch(()=>null);
- if(!baseline)return {...waiverPlan,impactStatus:'Current Yahoo matchup baseline unavailable',impactCoverage:0};
- const ids=candidates.map(p=>p.yahooId);
- const {known,catalog,historyThrough,occupied,missingSeeds,depthAliases}=await withScopedTransaction(async c=>{
-  const historyThrough=(await c.query("select max(game_day)::text as latest from sc3.sc3_nba_sync_days where status='complete' and game_day<$1::date",[leagueToday(now)])).rows[0]?.latest??null;
-  const allLinks=(await c.query("select yahoo_id,espn_id from sc3.sc3_player_identity where status='verified'")).rows;
-  const known=allLinks.filter(r=>ids.includes(r.yahoo_id));
-  const occupied=allLinks.filter(r=>!ids.includes(r.yahoo_id));
-  const catalog=known.length===ids.length?[]:(await c.query(`
-    select e.espn_id as "espnId",e.name,e.nba_team as team,e.birth_date::text as "birthDate",
-     (select count(*)::int from sc3.sc3_nba_game_logs g join sc3.sc3_nba_sync_days d using(game_day)
-       where g.espn_id=e.espn_id and d.status='complete' and g.game_day<=$1::date) as games
-    from sc3.espn_player_identity e where e.birth_date is not null
-  `,[historyThrough])).rows;
-  const missingSeeds=await missingHistoryCatalog(c,historyThrough);
-  const depthAliases=await readDepthAliases(c);
-  return {known,catalog,historyThrough,occupied,missingSeeds,depthAliases};
- });
- const yesterday=new Date(Date.parse(leagueToday(now)+'T12:00:00Z')-86400_000).toISOString().slice(0,10);
- if(!historyThrough||historyThrough<yesterday)return {...waiverPlan,impactStatus:'Latest NBA history has not synced',impactCoverage:0};
- const recovery=await recoverHistoryCatalog(candidates,missingSeeds,fetcher);
- const expanded=[...catalog,...recovery.profiles];
- const canonical=canonicalizeDepthAliases(candidates,expanded,depthAliases,now);
- const precheck=planWaiverIdentityChecks(canonical,known,expanded,{occupied:[...occupied,...known],missingSeeds});
- const occupiedIds=new Set([...known,...occupied].map(p=>String(p.espn_id)));
- const linked=precheck.checked.length?(await verifyMissingYahooPlayers(precheck.checked,expanded,fetcher)).filter(p=>!occupiedIds.has(String(p.espnId))&&(!canonical.find(c=>c.yahooId===p.yahooId)?.depthAliasEspnId||canonical.find(c=>c.yahooId===p.yahooId).depthAliasEspnId===String(p.espnId))):[];
- const pairs=[...known,...linked.map(row=>({yahoo_id:row.yahooId,espn_id:row.espnId}))];
- const logs=pairs.length?await withScopedTransaction(async c=>(await c.query(`
-  select i.yahoo_id,g.stats from jsonb_to_recordset($1::jsonb) as i(yahoo_id text,espn_id text)
-  cross join lateral (
-   select l.stats from sc3.sc3_nba_game_logs l join sc3.sc3_nba_sync_days d using(game_day)
-   where l.espn_id=i.espn_id and l.game_day<=$2::date and d.status='complete'
-   order by l.game_day desc,l.tipoff desc,l.event_id desc limit 10
-  ) g`,[JSON.stringify(pairs),historyThrough])).rows):[];
- const rows=applyWaiverImpact(waiverPlan.rows,logs,baseline);
- return {...waiverPlan,rows,impactCoverage:rows.filter(row=>row.impact).length,impactChecked:candidates.length,
-  impactDiagnostics:{...waiverImpactCoverage(candidates,rows,pairs,logs,precheck),catalogRecovery:{attempted:recovery.attempted,recovered:recovery.profiles.length,missingHistoryIds:missingSeeds.length,verifiedDepthAliases:linked.filter(p=>canonical.some(c=>c.yahooId===p.yahooId&&c.depthAliasEspnId===String(p.espnId))).length}},historyThrough,impactObservedAt:baseline.observedAt,displayImpactCoverage:rows.slice(0,25).filter(row=>row.impact).length};
+// Only explicitly supplied, verified Yahoo per-game records can score this path.
+export async function enrichWaiverImpact(waiverPlan,matchup,{now=new Date(),yahooRecords=new Map()}={}){
+ const rows=waiverPlan.rows.map(row=>{
+  const record=yahooRecords.get(String(row.yahooId));
+  const age=+now-Date.parse(record?.observedAt);
+  const values=record?.values;
+  const ready=record?.source==='Yahoo Fantasy Sports API'&&record.coverage==='average_season'&&
+   ['YAHOO_REPORTED_COVERAGE','EXPLICIT_YAHOO_WINDOW_REQUEST'].includes(record.coverageVerification)&&
+   Number.isFinite(age)&&age>=0&&age<=30*3600000&&Number.isFinite(values?.GP)&&values.GP>=3&&
+   assessYahooNineCat(values,{coverage:'average_season'}).ready&&raw.every(k=>Number.isFinite(values[k])&&values[k]>=0)&&values.FGM<=values.FGA&&values.FTM<=values.FTA;
+  // Reuse the impact formula with actual per-game averages, never manufactured game samples.
+  const impact=ready?impactFromAverages(values,row.extraStarts,matchup,values.GP):null;
+  return {...row,impact,impactSource:impact?'Yahoo Fantasy Sports API':null,performanceStatus:impact?'READY':'UNAVAILABLE'};
+ }).sort((a,b)=>(b.extraStarts??-1)-(a.extraStarts??-1)||(b.impact?.score??-10)-(a.impact?.score??-10)||a.name.localeCompare(b.name));
+ const impactCoverage=rows.filter(r=>r.impact).length;
+ return {...waiverPlan,rows,impactCoverage,impactChecked:rows.length,impactStatus:impactCoverage?'Yahoo per-game season averages; estimated impact':'Yahoo performance unavailable — no category impact inferred',impactObservedAt:matchup?.observedAt??null};
 }
