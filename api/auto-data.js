@@ -212,9 +212,13 @@ export default async function handler(req,res){
  }
  if(req.query?.sc3Streaming==='1'){
   const {streamingRoute}=await import('../sc3-streaming-route.mjs');
-  // Durable budget provider intentionally absent until separately approved and provisioned.
+  // Dedicated reservation is fail-closed and production-only. No preview bridge or general DB fallback.
+  let reserveOwnerBudget;
+  if(sc3ProductionEnabled()&&process.env.SC3_YAHOO_NATIVE_READ==='1'){
+   try{({productionOwnerBudgetReservation:reserveOwnerBudget}=await import('../sc3-yahoo-budget-activation.mjs'))}catch{}
+  }
   return streamingRoute(req,res,{requireRead:requireSc3Read,env:process.env,loadSession:loadSessionRecord,
-   createClient:owner=>yahooSessionClient(owner,{read:(token,path,options)=>read(token,path,{...options,require200:true})}),findTeams});
+   createClient:owner=>yahooSessionClient(owner,{read:(token,path,options)=>read(token,path,{...options,require200:true})}),findTeams,reserveOwnerBudget});
  }
  if(req.query?.sc3DailySync==='1'){
   res.setHeader('Cache-Control','private, no-store');
