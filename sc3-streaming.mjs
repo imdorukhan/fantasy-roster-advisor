@@ -53,9 +53,9 @@ export async function readStreamingAvailability({includeWaiverImpact=false}={}) 
   const {live,...ownershipCheck}=check;
   const verified=check.status==='MATCH'||check.status==='LIVE_VERIFIED'?{...stored,...live}:stored;
   let depthRows=[], depthQueryAvailable=true;
-  if(verified.freeAgents.count>0){
+  if(verified.freeAgents.count>0||verified.waivers.count>0){
     try{
-      const ids=verified.freeAgents.players.map(p=>p.yahooId);
+      const ids=[...verified.freeAgents.players,...verified.waivers.players].map(p=>p.yahooId);
       depthRows=await withScopedTransaction(async c=>(await c.query(
         `select i.yahoo_id,i.espn_id,i.status,d.nba_team,d.position,d.rank,
                 d.observed_at::text,d.injury_marker
@@ -68,7 +68,8 @@ export async function readStreamingAvailability({includeWaiverImpact=false}={}) 
     }catch{depthQueryAvailable=false;}
   }
   const ranked=attachVerifiedDepth(verified,depthRows);
-  const result={...ranked,depthCoverage:{...ranked.depthCoverage,queryAvailable:depthQueryAvailable}};
+  const waiverRanked=attachVerifiedDepth({freeAgents:verified.waivers},depthRows);
+  const result={...ranked,waivers:waiverRanked.freeAgents,depthCoverage:{...ranked.depthCoverage,queryAvailable:depthQueryAvailable},waiverDepthCoverage:{...waiverRanked.depthCoverage,queryAvailable:depthQueryAvailable}};
   const yahooRows=Object.fromEntries(rows.map(row=>[row.section,row]));
   const plan=['MATCH','LIVE_VERIFIED'].includes(ownershipCheck.status)?await buildStreamingPlan(result,yahooRows,{includeWaiverImpact,ownershipCheck}):
     {available:false,reason:ownershipCheck.status==='UNSTABLE'?'Yahoo ownership changed during consecutive complete observations':'Live Yahoo ownership verification unavailable',waiverPlan:null};
